@@ -1,0 +1,30 @@
+name: Segnala un problema
+description: Qualcosa non funziona / Something is broken
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: "**Le issue sono pubbliche: togli nome utente, password e altri dati personali.**"
+  - type: textarea
+    id: what
+    attributes:
+      label: Cosa succede, e cosa ti aspettavi?
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Distribuzione e desktop
+      placeholder: "Ubuntu 24.04, GNOME"
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Versione dell'app
+      description: "python3 ~/.local/bin/vpn-unipi-gui.py --version"
+  - type: textarea
+    id: log
+    attributes:
+      label: Registro Attività
+      render: text

@@ -1,0 +1,14 @@
+name: test
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:stable", "ubuntu:latest", "fedora:latest", "archlinux:latest", "opensuse/tumbleweed"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker run --rm -v "$PWD:/src:ro" "${{ matrix.image }}" sh /src/tests/container.sh
