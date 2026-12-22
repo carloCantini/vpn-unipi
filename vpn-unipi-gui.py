@@ -12,6 +12,7 @@ import ctypes
 import shutil
 import signal
 import socket
+import subprocess
 from collections import deque
 from PyQt6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -21,13 +22,14 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import QObject, QPointF, QProcess, QSocketNotifier, Qt, QTimer
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 CONFIG_DIR = os.path.expanduser("~/.config/vpn-unipi")
 CONFIG_FILE = os.path.join(CONFIG_DIR, "config.json")
 
 INSTANCE_NAME = f"\0vpn-unipi-gui-{os.getuid()}"  # socket astratto: sparisce col processo
 MAX_RETRIES = 1  # uno solo: con la password sbagliata si rischia il blocco dell'account
 CLIENT_TMP = "/tmp/aventail-ct"  # unica cartella temporanea usata dal client
+SECRET_ATTRS = ("application", "vpn-unipi")
 LOG_LINES = 300
 RTMGRP_LINK = 1  # gruppo netlink: interfacce di rete aggiunte/rimosse/modificate
 CLIENT_FILES = {"SnwlConnect.jar", "startct", "startct.sh", "startctui", "startctui.sh"}
@@ -127,14 +129,37 @@ def load_config():
         "server": "access.unipi.it",
         "realm": "Studenti",
         "group": "1",
-        "user": "",
-        "pass": ""
+        "user": ""
     }
+
+def secret_tool(*args, stdin=None):
+    """Esegue secret-tool (portachiavi di sistema). None se non è utilizzabile."""
+    try:
+        # Il tempo serve all'utente per sbloccare il portachiavi, se è chiuso
+        return subprocess.run(["secret-tool", *args], input=stdin, capture_output=True,
+                              encoding="utf-8", timeout=60)
+    except (OSError, subprocess.TimeoutExpired, UnicodeError):
+        return None
+
+def keyring_get():
+    """La password salvata, "" se non c'è, None se il portachiavi non risponde."""
+    r = secret_tool("lookup", *SECRET_ATTRS)
+    if r is None or (r.returncode != 0 and r.stderr.strip()):
+        return None
+    return r.stdout if r.returncode == 0 else ""
+
+def keyring_set(password):
+    """Salva la password e la rilegge: True solo se è davvero nel portachiavi."""
+    r = secret_tool("store", "--label=VPN UniPi", *SECRET_ATTRS, stdin=password)
+    return r is not None and r.returncode == 0 and keyring_get() == password
+
+def keyring_clear():
+    secret_tool("clear", *SECRET_ATTRS)
 
 def save_config(data):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     try:
-        # Contiene la password: mai leggibile da altri, nemmeno per un istante
+        # Senza portachiavi contiene la password: mai leggibile da altri, nemmeno per un istante
         fd = os.open(CONFIG_FILE, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         with os.fdopen(fd, "w") as f:
             os.fchmod(f.fileno(), 0o600)
@@ -192,7 +217,8 @@ class VPNWindow(QMainWindow):
 
         # Password
         cred_layout.addWidget(QLabel("Password:"))
-        self.pass_input = QLineEdit(ctl.cfg.get("pass", ""))
+        self.saved_pass = ctl.get_password()
+        self.pass_input = QLineEdit(self.saved_pass)
         self.pass_input.setEchoMode(QLineEdit.EchoMode.Password)
         cred_layout.addWidget(self.pass_input)
 
@@ -252,12 +278,14 @@ class VPNWindow(QMainWindow):
             "server": self.server_input.text().strip(),
             "realm": self.realm_input.text().strip(),
             "group": self.group_combo.currentData(),
-            "user": self.user_input.text().strip(),
-            "pass": self.pass_input.text()
+            "user": self.user_input.text().strip()
         }
-        if data != self.ctl.cfg:
-            self.ctl.cfg = data
-            save_config(data)
+        self.ctl.update_config(data)
+        # Solo se modificata: un portachiavi bloccato non deve cancellare la password
+        password = self.pass_input.text()
+        if password != self.saved_pass:
+            self.ctl.set_password(password)
+            self.saved_pass = password
 
     def on_connect(self):
         self.store_fields()
@@ -316,6 +344,41 @@ class VPNController(QObject):
         self.net_notifier.activated.connect(self.on_network_event)
 
         self.check_connection_state()
+        QTimer.singleShot(0, self.migrate_password)
+
+    def update_config(self, data):
+        if "pass" in self.cfg:
+            data = {**data, "pass": self.cfg["pass"]}
+        if data != self.cfg:
+            self.cfg = data
+            save_config(data)
+
+    def get_password(self):
+        """Letta solo quando serve, così non resta in memoria."""
+        if self.cfg.get("pass"):
+            return self.cfg["pass"]
+        password = keyring_get()
+        if password is None:
+            self.log("Portachiavi di sistema non disponibile o bloccato.")
+        return password or ""
+
+    def set_password(self, password):
+        cfg = {k: val for k, val in self.cfg.items() if k != "pass"}
+        if not password:
+            keyring_clear()
+        elif keyring_set(password):
+            self.log("Password salvata nel portachiavi di sistema.")
+        else:
+            cfg["pass"] = password
+            self.log("Portachiavi non disponibile: password salvata in chiaro nel file di configurazione.")
+        if cfg != self.cfg:
+            self.cfg = cfg
+            save_config(cfg)
+
+    def migrate_password(self):
+        """Toglie dal file la password salvata dalle versioni precedenti."""
+        if self.cfg.get("pass"):
+            self.set_password(self.cfg["pass"])
 
     def init_tray(self):
         self.icons = {name: make_icon(color) for name, (_, color) in STATES.items()}
@@ -383,7 +446,8 @@ class VPNController(QObject):
     def start_client(self):
         self.retry_timer.stop()
         cfg = self.cfg
-        if not cfg["user"] or not cfg["pass"]:
+        password = self.get_password() if cfg.get("user") else ""
+        if not password:
             self.log("ERRORE: Inserisci Nome Utente e Password.")
             self.show_window()
             return
@@ -410,7 +474,7 @@ class VPNController(QObject):
         args = [
             "-s", cfg["server"],
             "-u", cfg["user"],
-            "-p", cfg["pass"],
+            "-p", password,
             "-r", cfg["realm"]
         ]
 
@@ -548,7 +612,7 @@ def main():
     notifier.activated.connect(on_second_launch)
 
     # Parte nel vassoio; la finestra si apre solo se serve
-    if not QSystemTrayIcon.isSystemTrayAvailable() or not (ctl.cfg.get("user") and ctl.cfg.get("pass")):
+    if not QSystemTrayIcon.isSystemTrayAvailable() or not ctl.cfg.get("user"):
         ctl.show_window()
     else:
         QTimer.singleShot(3000, release_memory)

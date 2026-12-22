@@ -17,7 +17,6 @@ spec.loader.exec_module(v)
 qt = v.QApplication([])
 qt.setQuitOnLastWindowClosed(False)
 RealProcess = v.QProcess
-real_running, real_save = v.client_running, v.save_config
 
 
 def spin(seconds):
@@ -51,13 +50,52 @@ class HelperTests(unittest.TestCase):
     def test_config_is_private(self):
         with tempfile.TemporaryDirectory() as d:
             v.CONFIG_DIR, v.CONFIG_FILE = d, os.path.join(d, "config.json")
-            real_save({"user": "u", "pass": "p"})
+            v.save_config({"user": "u", "pass": "p"})
             self.assertEqual(stat.S_IMODE(os.stat(v.CONFIG_FILE).st_mode), 0o600)
             self.assertEqual(v.load_config()["pass"], "p")
 
 
+class KeyringTests(unittest.TestCase):
+    """secret-tool finto, cercato per primo nel PATH."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.store = os.path.join(self.dir.name, "secret")
+        self.old_path = os.environ["PATH"]
+        os.environ["PATH"] = self.dir.name + ":" + self.old_path
+
+    def tearDown(self):
+        os.environ["PATH"] = self.old_path
+        self.dir.cleanup()
+
+    def tool(self, body):
+        path = os.path.join(self.dir.name, "secret-tool")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\nS='" + self.store + "'\n" + body)
+        os.chmod(path, 0o755)
+
+    def test_round_trip(self):
+        self.tool('case $1 in store) cat > "$S";; lookup) [ -f "$S" ] && cat "$S";; clear) rm -f "$S";; esac')
+        self.assertEqual(v.keyring_get(), "")
+        self.assertTrue(v.keyring_set("è \"$x' y"))
+        self.assertEqual(v.keyring_get(), "è \"$x' y")
+        v.keyring_clear()
+        self.assertEqual(v.keyring_get(), "")
+
+    def test_failures_are_not_mistaken_for_success(self):
+        self.tool("echo 'no service' >&2; exit 1")
+        self.assertIsNone(v.keyring_get())
+        self.assertFalse(v.keyring_set("p"))
+        self.tool("exit 0")  # dice di aver salvato, ma non è vero
+        self.assertFalse(v.keyring_set("p"))
+
+
 class ControllerTests(unittest.TestCase):
     def setUp(self):
+        # Ripristina le funzioni vere alla fine di ogni test
+        for name in ("QProcess", "load_config", "save_config", "tunnel_up", "client_pids", "CLIENT_TMP",
+                     "find_client", "client_running", "keyring_get", "keyring_set", "keyring_clear"):
+            self.addCleanup(setattr, v, name, getattr(v, name))
         self.tun = self.foreign = False
         self.script = ""
         self.starts, self.saved, self.errors = [], [], []
@@ -66,10 +104,16 @@ class ControllerTests(unittest.TestCase):
         class FakeProcess(RealProcess):
             def start(self, program, args):
                 test.starts.append(program)
+                test.args = args
                 super().start("bash", ["-c", test.script])
 
         v.QProcess = FakeProcess
-        v.load_config = lambda: {"server": "s", "realm": "r", "group": "2", "user": "u", "pass": "p"}
+        v.load_config = lambda: {"server": "s", "realm": "r", "group": "2", "user": "u"}
+        self.keyring = {"pass": "p"}
+        self.keyring_ok = True
+        v.keyring_get = lambda: self.keyring.get("pass", "") if self.keyring_ok else None
+        v.keyring_set = lambda p: self.keyring_ok and (self.keyring.update({"pass": p}) or True)
+        v.keyring_clear = self.keyring.clear
         v.save_config = self.saved.append
         v.tunnel_up = lambda: self.tun
         v.client_pids = lambda: []
@@ -110,6 +154,39 @@ class ControllerTests(unittest.TestCase):
         spin(2)
         self.assertEqual(self.c.state, "disconnected")
         self.assertFalse(self.c.poll_timer.isActive())
+
+    def test_password_reaches_the_client_not_the_file(self):
+        self.script = "sleep 1"
+        self.c.connect_vpn()
+        self.assertEqual(self.args[self.args.index("-p") + 1], "p")
+        self.c.show_window()
+        self.c.window.pass_input.setText("nuova")
+        self.c.window.close()
+        self.assertEqual(self.keyring["pass"], "nuova")
+        self.assertFalse(any("pass" in s for s in self.saved))
+
+    def test_old_password_is_moved(self):
+        self.c.cfg["pass"] = "vecchia"
+        self.c.migrate_password()
+        self.assertEqual(self.keyring["pass"], "vecchia")
+        self.assertNotIn("pass", self.saved[-1])
+        self.assertEqual(self.c.get_password(), "vecchia")
+
+    def test_without_keyring_nothing_is_lost(self):
+        self.keyring_ok = False
+        self.c.cfg["pass"] = "vecchia"
+        self.c.migrate_password()
+        self.assertEqual(self.c.get_password(), "vecchia")
+        self.c.show_window()
+        self.c.window.user_input.setText("altro")
+        self.c.window.close()
+        self.assertEqual((self.saved[-1]["user"], self.saved[-1]["pass"]), ("altro", "vecchia"))
+
+    def test_locked_keyring_does_not_erase_password(self):
+        self.keyring_ok = False
+        self.c.show_window()
+        self.c.window.close()
+        self.assertEqual(self.keyring["pass"], "p")
 
     def test_missing_client(self):
         v.find_client = lambda: None

@@ -25,7 +25,7 @@ A riposo non usa CPU: è il sistema ad avvisare l'app quando la rete cambia.
 curl -fsSL https://raw.githubusercontent.com/carloCantini/vpn-unipi/main/install.sh | sh
 ```
 
-Installa PyQt6 se manca (apt, dnf, pacman o zypper) e copia l'app nella tua home. Lo stesso comando la aggiorna. Se preferisci, leggi prima [`install.sh`](install.sh).
+Installa PyQt6 e `secret-tool` se mancano (apt, dnf, pacman o zypper) e copia l'app nella tua home. Lo stesso comando la aggiorna. Se preferisci, leggi prima [`install.sh`](install.sh).
 
 Installazione provata su Debian, Ubuntu, Fedora, Arch e openSUSE Tumbleweed. La connessione è stata usata su Fedora con KDE.
 
@@ -39,7 +39,8 @@ curl -fsSL https://raw.githubusercontent.com/carloCantini/vpn-unipi/main/install
 
 ## Sicurezza: da sapere
 
-- La password è salvata **in chiaro** in `~/.config/vpn-unipi/config.json`, leggibile solo dal tuo utente.
+- La password è salvata nel **portachiavi di sistema** (KWallet, GNOME Keyring o compatibili). Se non è disponibile, finisce **in chiaro** in `~/.config/vpn-unipi/config.json`, leggibile solo dal tuo utente: il "Registro Attività" lo segnala.
+- Aggiornando dalla 1.0.0, la password viene spostata nel portachiavi al primo avvio.
 - Viene passata al client come argomento: mentre il client è attivo, altri utenti **dello stesso computer** potrebbero leggerla nell'elenco dei processi. Non usare l'app su macchine condivise.
 - Il certificato del server viene accettato automaticamente se il client chiede conferma con una domanda (y/n).
 

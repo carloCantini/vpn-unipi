@@ -19,14 +19,16 @@ as_root() {
     fi
 }
 
+deps_ok() { qt_ok && has secret-tool; }
+
 qt_ok() { has python3 && python3 -c 'import PyQt6.QtWidgets' >/dev/null 2>&1; }
 
 install_deps() {
-    say "Installo Python e PyQt6 con il gestore pacchetti (può chiedere la password)..."
-    if has apt-get; then as_root apt-get update -q && as_root apt-get install -y python3 python3-pyqt6
-    elif has dnf; then as_root dnf install -y python3 python3-pyqt6
-    elif has pacman; then as_root pacman -S --needed --noconfirm python python-pyqt6
-    elif has zypper; then as_root zypper --non-interactive install python3 python3-PyQt6
+    say "Installo Python, PyQt6 e secret-tool con il gestore pacchetti (può chiedere la password)..."
+    if has apt-get; then as_root apt-get update -q && as_root apt-get install -y python3 python3-pyqt6 libsecret-tools
+    elif has dnf; then as_root dnf install -y python3 python3-pyqt6 libsecret
+    elif has pacman; then as_root pacman -S --needed --noconfirm python python-pyqt6 libsecret
+    elif has zypper; then as_root zypper --non-interactive install python3 python3-PyQt6 libsecret-tools
     else die "distribuzione non riconosciuta: installa Python 3 e PyQt6, poi rilancia."
     fi
     qt_ok || die "PyQt6 non funziona con il python3 di sistema: installalo a mano e rilancia."
@@ -35,11 +37,12 @@ install_deps() {
 main() {
     if [ "${1:-}" = "--uninstall" ]; then
         rm -f "$APP" "$DESKTOP"
-        say "VPN UniPi rimossa. Le credenziali restano in ~/.config/vpn-unipi: cancella la cartella se non servono."
+        say "VPN UniPi rimossa. Per eliminare anche le credenziali:"
+        say "  secret-tool clear application vpn-unipi; rm -r ~/.config/vpn-unipi"
         return
     fi
 
-    qt_ok || install_deps
+    deps_ok || install_deps
 
     mkdir -p "$BIN" "$(dirname "$DESKTOP")"
     tmp=$(mktemp "$BIN/.vpn-unipi.XXXXXX")
